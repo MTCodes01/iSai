@@ -513,8 +513,8 @@ class MusicCog(commands.Cog):
             
         await ctx.send(embed=success_embed("🔊 Volume Changed", f"Volume set to **{level}%**."))
 
-    @commands.hybrid_command(name="get", description="Search for and play any song from the internet.")
-    @app_commands.describe(song_name="Song name to search for (e.g. on YouTube).")
+    @commands.hybrid_command(name="get", description="Play a song or playlist from a name or YouTube/YouTube Music/Spotify link.")
+    @app_commands.describe(song_name="Song name or YouTube / YouTube Music / Spotify link.")
     async def get_song(self, ctx: commands.Context, song_name: str) -> None:
         await ctx.defer()
         vc = _get_voice_channel(ctx)
@@ -535,8 +535,21 @@ class MusicCog(commands.Cog):
             return
             
         bot_assigned = data.get('assigned_bot', 'Unknown Bot')
-        
-        if data.get('status') == 'enqueued':
+        resp_status = data.get('status')
+
+        if resp_status == 'enqueued_playlist':
+            embed = make_embed(
+                title="➕ Added Playlist to Queue",
+                description=f"Added **{data.get('count')}** songs.",
+                fields=[("First Song", data.get('first_song', 'Unknown'), True)],
+            )
+        elif resp_status == 'playing_playlist':
+            embed = make_embed(
+                title="▶️ Starting Playlist...",
+                description=f"Added **{data.get('count')}** songs.",
+                fields=[("First Song", data.get('first_song', 'Unknown'), True)],
+            )
+        elif resp_status == 'enqueued':
             embed = make_embed(
                 title="➕ Added to Queue (Internet)",
                 description=f"**{data.get('song')}**",
