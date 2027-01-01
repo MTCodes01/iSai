@@ -55,6 +55,7 @@ class GuildPlayer:
 
         self._playing: bool = False
         self._is_manual_stop: bool = False
+        self._skip_loop_once: bool = False
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         
         # Clear any stale current_song left over from a previous session
@@ -124,7 +125,8 @@ class GuildPlayer:
         
     @property
     def volume(self) -> float:
-        return db.get_player_state(self.guild_id).get('volume', DEFAULT_VOLUME)
+        vol = db.get_player_state(self.guild_id).get('volume')
+        return DEFAULT_VOLUME if vol is None else float(vol)
 
     # ------------------------------------------------------------------
     # Connection helpers
@@ -187,20 +189,20 @@ class GuildPlayer:
         if self.voice_client and (self.voice_client.is_playing() or self.voice_client.is_paused()):
             return
         self._playing = False
+        self._is_manual_stop = False
         await self._play_next(text_channel)
 
     async def skip(self, text_channel: discord.TextChannel = None) -> Optional[Song]:
         skipped = self.current
-        was_looping = self.loop_song
-        self.loop_song = False
 
         if self.voice_client and (self.voice_client.is_playing() or self.voice_client.is_paused()):
-            self._is_manual_stop = True
+            self._is_manual_stop = False
+            self._skip_loop_once = True
             self.voice_client.stop()
         else:
+            self._skip_loop_once = True
             await self._play_next(text_channel)
 
-        self.loop_song = was_looping
         return skipped
 
     async def prev(self, text_channel: discord.TextChannel = None) -> Optional[Song]:
@@ -208,9 +210,6 @@ class GuildPlayer:
         if not prev_song:
             return None
             
-        was_looping = self.loop_song
-        self.loop_song = False
-        
         curr = self.current
         if curr:
             db.push_front(self.guild_id, curr)
@@ -219,12 +218,13 @@ class GuildPlayer:
         db.push_front(self.guild_id, prev_song)
         
         if self.voice_client and (self.voice_client.is_playing() or self.voice_client.is_paused()):
-            self._is_manual_stop = True
+            self._is_manual_stop = False
+            self._skip_loop_once = True
             self.voice_client.stop()
         else:
+            self._skip_loop_once = True
             await self._play_next(text_channel)
             
-        self.loop_song = was_looping
         return prev_song
 
     async def stop(self) -> None:
@@ -283,7 +283,10 @@ class GuildPlayer:
         curr = self.current
         next_song = None
 
-        if self.loop_song and curr:
+        skip_loop = self._skip_loop_once
+        self._skip_loop_once = False
+
+        if self.loop_song and curr and not skip_loop:
             next_song = curr
         else:
             if curr:
@@ -366,8 +369,12 @@ class GuildPlayer:
         return self.library.get_random()
 
     async def _stream(self, song: Song, text_channel: discord.TextChannel = None) -> None:
-        if not self.voice_client:
+        if not self.voice_client or not self.voice_client.is_connected():
+            self._playing = False
             return
+
+        if self._loop is None:
+            self._loop = asyncio.get_running_loop()
 
         try:
             if getattr(song, "is_unresolved", False):
@@ -377,7 +384,7 @@ class GuildPlayer:
                 if info and "url" in info:
                     song.path = info["url"]
                     song.stream_headers = info.get("http_headers")
-                    song.duration = info.get("duration", song.duration)
+                    song.duration = info.get("duration") or song.duration
                     song.is_unresolved = False
                     self.current = song # Save resolved metadata
                 else:
@@ -392,12 +399,13 @@ class GuildPlayer:
                     before_opts = f"-headers {shlex.quote(headers_str)} " + before_opts
                 options["before_options"] = before_opts
 
+            vol = self.volume
             source = discord.FFmpegPCMAudio(
                 song.path,
                 executable=FFMPEG_PATH,
                 **options,
             )
-            source = discord.PCMVolumeTransformer(source, volume=self.volume)
+            source = discord.PCMVolumeTransformer(source, volume=vol)
         except Exception as exc:
             log.error("Failed to create audio source for '%s': %s", song.title, exc)
             asyncio.get_running_loop().create_task(self._play_next(text_channel))
@@ -407,14 +415,21 @@ class GuildPlayer:
             if error:
                 log.error("Playback error for '%s': %s", song.title, error)
 
+            is_manual = self._is_manual_stop
+            self._is_manual_stop = False
+            if is_manual:
+                self._playing = False
+                return
+
             if self._loop:
-                is_manual = getattr(self, '_is_manual_stop', False)
-                self._is_manual_stop = False
                 coro = self._play_next(text_channel)
                 asyncio.run_coroutine_threadsafe(coro, self._loop)
 
         self.voice_client.play(source, after=after_callback)
-        log.info("[Guild %d] Now playing: %s — %s", self.guild_id, song.artist, song.title)
+        log.info(
+            "[Guild %d] Now playing: %s — %s (stream=%s, volume=%.0f%%)",
+            self.guild_id, song.artist, song.title, song.is_stream, vol * 100,
+        )
 
 
 # ---------------------------------------------------------------------------

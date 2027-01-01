@@ -148,7 +148,7 @@ class ManagerRouter:
         try:
             async with aiohttp.ClientSession() as session:
                 url = f"http://127.0.0.1:{target_bot.ipc_port}/{command}"
-                async with session.post(url, json=data, timeout=10) as resp:
+                async with session.post(url, json=data, timeout=30) as resp:
                     try:
                         resp_data = await resp.json()
                     except aiohttp.client_exceptions.ContentTypeError:

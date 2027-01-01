@@ -8,12 +8,13 @@ from bot.music_library import Song
 log = logging.getLogger("iSai.db")
 
 def _get_connection():
-    return sqlite3.connect(DB_FILE)
+    return sqlite3.connect(DB_FILE, timeout=10.0)
 
 def init_db():
     """Initializes the database schema."""
     with _get_connection() as conn:
         cursor = conn.cursor()
+        cursor.execute('PRAGMA journal_mode=WAL')
         
         # Player state table
         cursor.execute('''

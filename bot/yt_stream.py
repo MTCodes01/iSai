@@ -18,7 +18,7 @@ import yt_dlp
 log = logging.getLogger("iSai.yt_stream")
 
 YDL_OPTIONS = {
-    "format": "bestaudio[protocol^=m3u8]/bestaudio/best",
+    "format": "bestaudio[protocol^=m3u8]/best[protocol^=m3u8]/bestaudio/best",
     "noplaylist": True,
     "default_search": "auto",
     "quiet": True,

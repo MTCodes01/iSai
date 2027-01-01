@@ -69,8 +69,9 @@ DEFAULT_VOLUME: float = float(os.getenv("DEFAULT_VOLUME", "0.5"))
 CACHE_FILE: Path = _PROJECT_ROOT / ".music_cache.json"
 """JSON file used to persist the scanned music index across restarts."""
 
-DB_FILE: Path = _PROJECT_ROOT / "iSai_bot.db"
-"""SQLite database file for persisting queues and player state."""
+_db_name = f"iSai_bot_{BOT_INSTANCE_ID}.db" if BOT_INSTANCE_ID else "iSai_bot.db"
+DB_FILE: Path = _PROJECT_ROOT / _db_name
+"""SQLite database file for persisting queues and player state (isolated per bot instance)."""
 
 # ---------------------------------------------------------------------------
 # Search

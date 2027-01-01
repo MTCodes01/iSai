@@ -85,6 +85,28 @@ class IsSaiBot(commands.Bot):
         from bot.db import init_db
         init_db()
 
+        # Log audio/voice stack diagnostics so container issues are obvious in logs
+        import shutil
+        from bot.config import FFMPEG_PATH
+        try:
+            import davey
+            davey_ver = getattr(davey, "__version__", "installed")
+        except ImportError:
+            davey_ver = "MISSING"
+        try:
+            import yt_dlp
+            ytdlp_ver = yt_dlp.version.__version__
+        except Exception:
+            ytdlp_ver = "unknown"
+        log.info(
+            "Audio stack: discord.py=%s | davey=%s | yt-dlp=%s | ffmpeg=%s | opus_loaded=%s",
+            discord.__version__,
+            davey_ver,
+            ytdlp_ver,
+            shutil.which(FFMPEG_PATH) or f"NOT FOUND ({FFMPEG_PATH})",
+            discord.opus.is_loaded(),
+        )
+
         # Register the Cog containing all slash commands
         await self.add_cog(MusicCog(self, self.library, self.player_manager))
         log.info("MusicCog registered.")
@@ -141,6 +163,8 @@ class IsSaiBot(commands.Bot):
             return  # Ignore the bot's own state changes
 
         guild = member.guild
+        if guild.id not in self.player_manager._players:
+            return
         player = self.player_manager.get(guild.id)
 
         if not player.voice_client or not player.voice_client.is_connected():

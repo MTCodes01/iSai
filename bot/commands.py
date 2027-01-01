@@ -45,7 +45,7 @@ async def _send_to_manager(command: str, payload: dict) -> dict:
     payload['command'] = command
     try:
         async with aiohttp.ClientSession() as session:
-            async with session.post(url, json=payload, timeout=10) as resp:
+            async with session.post(url, json=payload, timeout=30) as resp:
                 return await resp.json(), resp.status
     except Exception as e:
         return {'error': str(e)}, 500
@@ -245,7 +245,7 @@ class MusicCog(commands.Cog):
 
     @commands.hybrid_command(name="play", description="Search and play a song from the local library.")
     @app_commands.describe(song="Song name, artist, or any search term.")
-    async def play(self, ctx: commands.Context, song: str) -> None:
+    async def play(self, ctx: commands.Context, *, song: str) -> None:
         await ctx.defer()
 
         vc = _get_voice_channel(ctx)
@@ -326,7 +326,7 @@ class MusicCog(commands.Cog):
     async def prev(self, ctx: commands.Context) -> None:
         await ctx.defer()
         vc = _get_voice_channel(ctx)
-        data, status = await _send_to_manager("prev", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id, "text_channel_id": ctx.channel.id if vc else None})
+        data, status = await _send_to_manager("prev", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id if vc else None, "text_channel_id": ctx.channel.id if vc else None})
         
         if status != 200:
             await ctx.send(embed=error_embed(data.get('error', 'No previous song.')))
@@ -342,7 +342,7 @@ class MusicCog(commands.Cog):
     async def skip(self, ctx: commands.Context) -> None:
         await ctx.defer()
         vc = _get_voice_channel(ctx)
-        data, status = await _send_to_manager("skip", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id, "text_channel_id": ctx.channel.id if vc else None})
+        data, status = await _send_to_manager("skip", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id if vc else None, "text_channel_id": ctx.channel.id if vc else None})
         
         if status != 200:
             await ctx.send(embed=error_embed(data.get('error', 'Nothing is playing.')))
@@ -358,7 +358,7 @@ class MusicCog(commands.Cog):
     async def pause(self, ctx: commands.Context) -> None:
         await ctx.defer()
         vc = _get_voice_channel(ctx)
-        data, status = await _send_to_manager("pause", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id, "text_channel_id": ctx.channel.id if vc else None})
+        data, status = await _send_to_manager("pause", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id if vc else None, "text_channel_id": ctx.channel.id if vc else None})
         
         if status != 200:
             await ctx.send(embed=error_embed(data.get('error', 'Failed to pause.')))
@@ -370,7 +370,7 @@ class MusicCog(commands.Cog):
     async def resume(self, ctx: commands.Context) -> None:
         await ctx.defer()
         vc = _get_voice_channel(ctx)
-        data, status = await _send_to_manager("resume", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id, "text_channel_id": ctx.channel.id if vc else None})
+        data, status = await _send_to_manager("resume", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id if vc else None, "text_channel_id": ctx.channel.id if vc else None})
         
         if status != 200:
             await ctx.send(embed=error_embed(data.get('error', 'Failed to resume.')))
@@ -382,7 +382,7 @@ class MusicCog(commands.Cog):
     async def stop(self, ctx: commands.Context) -> None:
         await ctx.defer()
         vc = _get_voice_channel(ctx)
-        data, status = await _send_to_manager("stop", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id, "text_channel_id": ctx.channel.id if vc else None})
+        data, status = await _send_to_manager("stop", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id if vc else None, "text_channel_id": ctx.channel.id if vc else None})
         
         if status != 200:
             await ctx.send(embed=error_embed(data.get('error', 'Failed to stop.')))
@@ -394,7 +394,7 @@ class MusicCog(commands.Cog):
     async def disconnect(self, ctx: commands.Context) -> None:
         await ctx.defer()
         vc = _get_voice_channel(ctx)
-        data, status = await _send_to_manager("disconnect", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id, "text_channel_id": ctx.channel.id if vc else None})
+        data, status = await _send_to_manager("disconnect", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id if vc else None, "text_channel_id": ctx.channel.id if vc else None})
         
         if status != 200:
             await ctx.send(embed=error_embed(data.get('error', 'Failed to disconnect.')))
@@ -406,7 +406,7 @@ class MusicCog(commands.Cog):
     async def queue(self, ctx: commands.Context) -> None:
         await ctx.defer()
         vc = _get_voice_channel(ctx)
-        data, status = await _send_to_manager("queue", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id, "text_channel_id": ctx.channel.id if vc else None})
+        data, status = await _send_to_manager("queue", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id if vc else None, "text_channel_id": ctx.channel.id if vc else None})
         
         if status != 200:
             await ctx.send(embed=error_embed(data.get('error', 'The queue is empty.')))
@@ -419,7 +419,7 @@ class MusicCog(commands.Cog):
     async def nowplaying(self, ctx: commands.Context) -> None:
         await ctx.defer()
         vc = _get_voice_channel(ctx)
-        data, status = await _send_to_manager("nowplaying", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id, "text_channel_id": ctx.channel.id if vc else None})
+        data, status = await _send_to_manager("nowplaying", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id if vc else None, "text_channel_id": ctx.channel.id if vc else None})
         
         if status != 200:
             await ctx.send(embed=make_embed(title="🎵 Now Playing", description="Nothing is playing right now. Use `/play` to start!"))
@@ -453,7 +453,7 @@ class MusicCog(commands.Cog):
     async def shuffle(self, ctx: commands.Context) -> None:
         await ctx.defer()
         vc = _get_voice_channel(ctx)
-        data, status = await _send_to_manager("shuffle", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id, "text_channel_id": ctx.channel.id if vc else None})
+        data, status = await _send_to_manager("shuffle", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id if vc else None, "text_channel_id": ctx.channel.id if vc else None})
         
         if status != 200:
             await ctx.send(embed=error_embed(data.get('error', 'The queue is empty.')))
@@ -465,7 +465,7 @@ class MusicCog(commands.Cog):
     async def loop(self, ctx: commands.Context) -> None:
         await ctx.defer()
         vc = _get_voice_channel(ctx)
-        data, status = await _send_to_manager("loop", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id, "text_channel_id": ctx.channel.id if vc else None})
+        data, status = await _send_to_manager("loop", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id if vc else None, "text_channel_id": ctx.channel.id if vc else None})
         
         if status != 200:
             await ctx.send(embed=error_embed(data.get('error', 'Failed to toggle loop.')))
@@ -478,7 +478,7 @@ class MusicCog(commands.Cog):
     async def loopqueue(self, ctx: commands.Context) -> None:
         await ctx.defer()
         vc = _get_voice_channel(ctx)
-        data, status = await _send_to_manager("loopqueue", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id, "text_channel_id": ctx.channel.id if vc else None})
+        data, status = await _send_to_manager("loopqueue", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id if vc else None, "text_channel_id": ctx.channel.id if vc else None})
         
         if status != 200:
             await ctx.send(embed=error_embed(data.get('error', 'Failed to toggle loop.')))
@@ -491,7 +491,7 @@ class MusicCog(commands.Cog):
     async def autoplay(self, ctx: commands.Context) -> None:
         await ctx.defer()
         vc = _get_voice_channel(ctx)
-        data, status = await _send_to_manager("autoplay", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id, "text_channel_id": ctx.channel.id if vc else None})
+        data, status = await _send_to_manager("autoplay", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id if vc else None, "text_channel_id": ctx.channel.id if vc else None})
         
         if status != 200:
             await ctx.send(embed=error_embed(data.get('error', 'Failed to toggle autoplay.')))
@@ -505,7 +505,7 @@ class MusicCog(commands.Cog):
     async def volume(self, ctx: commands.Context, level: int) -> None:
         await ctx.defer()
         vc = _get_voice_channel(ctx)
-        data, status = await _send_to_manager("volume", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id, "text_channel_id": ctx.channel.id if vc else None, "level": level})
+        data, status = await _send_to_manager("volume", {"guild_id": (ctx.guild.id if ctx.guild else None), "vc_id": vc.id if vc else None, "text_channel_id": ctx.channel.id if vc else None, "level": level})
         
         if status != 200:
             await ctx.send(embed=error_embed(data.get('error', 'Volume must be between 1 and 100.')))
@@ -515,7 +515,7 @@ class MusicCog(commands.Cog):
 
     @commands.hybrid_command(name="get", description="Play a song or playlist from a name or YouTube/YouTube Music/Spotify link.")
     @app_commands.describe(song_name="Song name or YouTube / YouTube Music / Spotify link.")
-    async def get_song(self, ctx: commands.Context, song_name: str) -> None:
+    async def get_song(self, ctx: commands.Context, *, song_name: str) -> None:
         await ctx.defer()
         vc = _get_voice_channel(ctx)
         if vc is None:
@@ -612,7 +612,7 @@ class MusicCog(commands.Cog):
     # Local querying commands that do not need routing
     @commands.hybrid_command(name="search", description="Search the library and show the top matches.")
     @app_commands.describe(query="Search term (song title, artist, or both).")
-    async def search(self, ctx: commands.Context, query: str) -> None:
+    async def search(self, ctx: commands.Context, *, query: str) -> None:
         await ctx.defer()
 
         results = self.library.search(query, limit=TOP_SEARCH_RESULTS)
