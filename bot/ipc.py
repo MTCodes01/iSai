@@ -21,30 +21,60 @@ class IPCServer:
             if isinstance(channel, discord.TextChannel):
                 return channel
         return None
+
     def __init__(self, bot: discord.ext.commands.Bot):
         self.bot = bot
+        self._handlers = {
+            'connect': self._cmd_connect,
+            'disconnect': self._cmd_disconnect,
+            'play': self._cmd_play,
+            'stop': self._cmd_stop,
+            'pause': self._cmd_pause,
+            'resume': self._cmd_resume,
+            'skip': self._cmd_skip,
+            'prev': self._cmd_prev,
+            'queue': self._cmd_queue,
+            'nowplaying': self._cmd_nowplaying,
+            'shuffle': self._cmd_shuffle,
+            'loop': self._cmd_loop,
+            'loopqueue': self._cmd_loopqueue,
+            'autoplay': self._cmd_autoplay,
+            'volume': self._cmd_volume,
+            'get': self._cmd_get,
+            'getplaylist': self._cmd_getplaylist,
+        }
         self.app = web.Application()
-        self.app.add_routes([
-            web.post('/connect', self.handle_connect),
-            web.post('/disconnect', self.handle_disconnect),
-            web.post('/play', self.handle_play),
-            web.post('/stop', self.handle_stop),
-            web.post('/pause', self.handle_pause),
-            web.post('/resume', self.handle_resume),
-            web.post('/skip', self.handle_skip),
-            web.post('/prev', self.handle_prev),
-            web.post('/queue', self.handle_queue),
-            web.post('/nowplaying', self.handle_nowplaying),
-            web.post('/shuffle', self.handle_shuffle),
-            web.post('/loop', self.handle_loop),
-            web.post('/loopqueue', self.handle_loopqueue),
-            web.post('/autoplay', self.handle_autoplay),
-            web.post('/volume', self.handle_volume),
-            web.post('/get', self.handle_get),
-            web.post('/getplaylist', self.handle_getplaylist),
-            web.get('/status', self.handle_status),
-        ])
+        routes = [web.post(f'/{name}', self._make_http_handler(name)) for name in self._handlers]
+        routes.append(web.get('/status', self.handle_status))
+        self.app.add_routes(routes)
         self.runner = None
+
+    def _make_http_handler(self, command: str):
+        async def _http_handler(request: web.Request):
+            data = await request.json()
+            resp_data, status = await self.dispatch(command, data)
+            return web.json_response(resp_data, status=status)
+        return _http_handler
+
+    async def dispatch(self, command: str, data: dict) -> tuple[dict, int]:
+        handler = self._handlers.get(command)
+        if not handler:
+            return {'error': f'Unknown command: {command}'}, 404
+        return await handler(data)
+
+    def get_status(self) -> dict:
+        status_data = {}
+        for guild_id, player in self.bot.player_manager._players.items():
+            if player.voice_client and player.voice_client.is_connected():
+                status_data[str(guild_id)] = {
+                    'vc_id': str(player.voice_client.channel.id),
+                    'playing': player.voice_client.is_playing(),
+                    'paused': player.voice_client.is_paused(),
+                    'current': player.current.title if player.current else None,
+                    'queue_length': player.queue_length,
+                    'autoplay': player.autoplay,
+                }
+        return status_data
 
     async def start(self):
         if not IPC_PORT:
@@ -60,43 +90,40 @@ class IPCServer:
         if self.runner:
             await self.runner.cleanup()
 
-    async def handle_connect(self, request: web.Request):
-        data = await request.json()
+    async def _cmd_connect(self, data: dict) -> tuple[dict, int]:
         vc_id = data.get('vc_id')
         if not vc_id:
-            return web.json_response({'error': 'Missing vc_id'}, status=400)
+            return {'error': 'Missing vc_id'}, 400
             
         channel = self.bot.get_channel(int(vc_id))
         if not isinstance(channel, discord.VoiceChannel):
-            return web.json_response({'error': 'Invalid Voice Channel ID'}, status=400)
+            return {'error': 'Invalid Voice Channel ID'}, 400
             
         player = self.bot.player_manager.get(channel.guild.id)
         try:
             await player.connect(channel)
-            return web.json_response({'status': 'connected', 'vc_id': str(channel.id)})
+            return {'status': 'connected', 'vc_id': str(channel.id)}, 200
         except Exception as e:
-            return web.json_response({'error': str(e)}, status=500)
+            return {'error': str(e)}, 500
 
-    async def handle_disconnect(self, request: web.Request):
-        data = await request.json()
+    async def _cmd_disconnect(self, data: dict) -> tuple[dict, int]:
         guild_id = data.get('guild_id')
         if not guild_id:
-            return web.json_response({'error': 'Missing guild_id'}, status=400)
+            return {'error': 'Missing guild_id'}, 400
             
         player = self.bot.player_manager.get(int(guild_id))
         if player.voice_client and player.voice_client.is_connected():
             await player.disconnect()
-            return web.json_response({'status': 'disconnected'})
-        return web.json_response({'status': 'not connected'})
+            return {'status': 'disconnected'}, 200
+        return {'status': 'not connected'}, 200
 
-    async def handle_play(self, request: web.Request):
-        data = await request.json()
+    async def _cmd_play(self, data: dict) -> tuple[dict, int]:
         guild_id = data.get('guild_id')
         vc_id = data.get('vc_id')
         song_query = data.get('song')
         
         if not guild_id or not song_query or not vc_id:
-            return web.json_response({'error': 'Missing guild_id, vc_id, or song'}, status=400)
+            return {'error': 'Missing guild_id, vc_id, or song'}, 400
             
         player = self.bot.player_manager.get(int(guild_id))
         
@@ -105,122 +132,112 @@ class IPCServer:
             if isinstance(channel, discord.VoiceChannel):
                 await player.connect(channel)
             else:
-                return web.json_response({'error': 'Invalid Voice Channel ID'}, status=400)
+                return {'error': 'Invalid Voice Channel ID'}, 400
             
         results = self.bot.library.search(song_query)
         if not results:
-            # Fallback to random if no exact match (as per original logic)
             best_song = self.bot.library.get_random()
             if not best_song:
-                return web.json_response({'error': 'Song not found'}, status=404)
+                return {'error': 'Song not found'}, 404
         else:
             best_song, _ = results[0]
         
         if player.voice_client.is_playing() or player.voice_client.is_paused():
             position = player.enqueue(best_song)
             self._get_text_channel(player, data)
-            return web.json_response({
-                'status': 'enqueued', 
-                'song': best_song.title, 
-                'artist': best_song.artist, 
+            return {
+                'status': 'enqueued',
+                'song': best_song.title,
+                'artist': best_song.artist,
                 'duration': best_song.duration,
-                'position': position
-            })
+                'position': position,
+            }, 200
         else:
             player.enqueue(best_song)
             await player.start(self._get_text_channel(player, data))
-            return web.json_response({
-                'status': 'playing', 
+            return {
+                'status': 'playing',
                 'song': best_song.title,
-                'artist': best_song.artist, 
-                'duration': best_song.duration
-            })
+                'artist': best_song.artist,
+                'duration': best_song.duration,
+            }, 200
 
-    async def handle_stop(self, request: web.Request):
-        data = await request.json()
+    async def _cmd_stop(self, data: dict) -> tuple[dict, int]:
         guild_id = data.get('guild_id')
         if not guild_id:
-            return web.json_response({'error': 'Missing guild_id'}, status=400)
+            return {'error': 'Missing guild_id'}, 400
             
         player = self.bot.player_manager.get(int(guild_id))
         await player.stop()
-        return web.json_response({'status': 'stopped'})
+        return {'status': 'stopped'}, 200
         
-    async def handle_pause(self, request: web.Request):
-        data = await request.json()
+    async def _cmd_pause(self, data: dict) -> tuple[dict, int]:
         guild_id = data.get('guild_id')
         player = self.bot.player_manager.get(int(guild_id))
         if player.pause():
-            return web.json_response({'status': 'paused'})
-        return web.json_response({'error': 'Nothing is currently playing'}, status=400)
+            return {'status': 'paused'}, 200
+        return {'error': 'Nothing is currently playing'}, 400
 
-    async def handle_resume(self, request: web.Request):
-        data = await request.json()
+    async def _cmd_resume(self, data: dict) -> tuple[dict, int]:
         guild_id = data.get('guild_id')
         player = self.bot.player_manager.get(int(guild_id))
         if player.resume():
-            return web.json_response({'status': 'resumed'})
-        return web.json_response({'error': 'Playback is not paused'}, status=400)
+            return {'status': 'resumed'}, 200
+        return {'error': 'Playback is not paused'}, 400
         
-    async def handle_skip(self, request: web.Request):
-        data = await request.json()
+    async def _cmd_skip(self, data: dict) -> tuple[dict, int]:
         guild_id = data.get('guild_id')
         player = self.bot.player_manager.get(int(guild_id))
         if not player.current:
-            return web.json_response({'error': 'Nothing is playing'}, status=400)
+            return {'error': 'Nothing is playing'}, 400
             
         skipped = await player.skip(self._get_text_channel(player, data))
-        return web.json_response({
-            'status': 'skipped', 
+        return {
+            'status': 'skipped',
             'song': skipped.title if skipped else None,
-            'artist': skipped.artist if skipped else None
-        })
+            'artist': skipped.artist if skipped else None,
+        }, 200
 
-    async def handle_prev(self, request: web.Request):
-        data = await request.json()
+    async def _cmd_prev(self, data: dict) -> tuple[dict, int]:
         guild_id = data.get('guild_id')
         player = self.bot.player_manager.get(int(guild_id))
         
         if not player.history:
-            return web.json_response({'error': 'No previous song in history'}, status=400)
+            return {'error': 'No previous song in history'}, 400
             
         prev_song = await player.prev(self._get_text_channel(player, data))
-        return web.json_response({
-            'status': 'played_prev', 
+        return {
+            'status': 'played_prev',
             'song': prev_song.title if prev_song else None,
-            'artist': prev_song.artist if prev_song else None
-        })
+            'artist': prev_song.artist if prev_song else None,
+        }, 200
 
-    async def handle_queue(self, request: web.Request):
-        data = await request.json()
+    async def _cmd_queue(self, data: dict) -> tuple[dict, int]:
         guild_id = data.get('guild_id')
         player = self.bot.player_manager.get(int(guild_id))
         
         if player.current is None and player.queue_length == 0:
-            return web.json_response({'error': 'The queue is empty.'}, status=400)
+            return {'error': 'The queue is empty.'}, 400
             
-        queue_data = []
-        for s in list(player.queue):
-            queue_data.append({'title': s.title, 'artist': s.artist, 'duration': s.duration})
+        queue_data = [{'title': s.title, 'artist': s.artist, 'duration': s.duration} for s in player.queue]
             
-        return web.json_response({
+        return {
             'current': {'title': player.current.title, 'artist': player.current.artist, 'duration': player.current.duration} if player.current else None,
             'queue': queue_data,
             'queue_length': player.queue_length,
             'loop_song': player.loop_song,
             'loop_queue': player.loop_queue,
-            'autoplay': player.autoplay
-        })
+            'autoplay': player.autoplay,
+        }, 200
 
-    async def handle_nowplaying(self, request: web.Request):
-        data = await request.json()
+    async def _cmd_nowplaying(self, data: dict) -> tuple[dict, int]:
         guild_id = data.get('guild_id')
         player = self.bot.player_manager.get(int(guild_id))
         
         if player.current is None:
-            return web.json_response({'error': 'Nothing is playing right now.'}, status=400)
+            return {'error': 'Nothing is playing right now.'}, 400
             
-        return web.json_response({
+        return {
             'song': player.current.title,
             'artist': player.current.artist,
             'album': player.current.album,
@@ -229,75 +246,70 @@ class IPCServer:
             'loop_queue': player.loop_queue,
             'autoplay': player.autoplay,
             'is_playing': player.voice_client.is_playing() if player.voice_client else False,
-            'queue_length': player.queue_length
-        })
+            'queue_length': player.queue_length,
+        }, 200
 
-    async def handle_shuffle(self, request: web.Request):
-        data = await request.json()
+    async def _cmd_shuffle(self, data: dict) -> tuple[dict, int]:
         guild_id = data.get('guild_id')
         player = self.bot.player_manager.get(int(guild_id))
         if player.queue_length == 0:
-            return web.json_response({'error': 'The queue is empty.'}, status=400)
+            return {'error': 'The queue is empty.'}, 400
             
         player.shuffle_queue()
-        return web.json_response({'status': 'shuffled', 'count': player.queue_length})
+        return {'status': 'shuffled', 'count': player.queue_length}, 200
 
-    async def handle_loop(self, request: web.Request):
-        data = await request.json()
+    async def _cmd_loop(self, data: dict) -> tuple[dict, int]:
         guild_id = data.get('guild_id')
         player = self.bot.player_manager.get(int(guild_id))
         player.loop_song = not player.loop_song
-        return web.json_response({'status': 'loop_toggled', 'enabled': player.loop_song})
+        return {'status': 'loop_toggled', 'enabled': player.loop_song}, 200
 
-    async def handle_loopqueue(self, request: web.Request):
-        data = await request.json()
+    async def _cmd_loopqueue(self, data: dict) -> tuple[dict, int]:
         guild_id = data.get('guild_id')
         player = self.bot.player_manager.get(int(guild_id))
         player.loop_queue = not player.loop_queue
-        return web.json_response({'status': 'loopqueue_toggled', 'enabled': player.loop_queue})
+        return {'status': 'loopqueue_toggled', 'enabled': player.loop_queue}, 200
 
-    async def handle_autoplay(self, request: web.Request):
-        data = await request.json()
+    async def _cmd_autoplay(self, data: dict) -> tuple[dict, int]:
         guild_id = data.get('guild_id')
         player = self.bot.player_manager.get(int(guild_id))
         player.autoplay = not player.autoplay
-        return web.json_response({'status': 'autoplay_toggled', 'enabled': player.autoplay})
+        return {'status': 'autoplay_toggled', 'enabled': player.autoplay}, 200
 
-    async def handle_volume(self, request: web.Request):
-        data = await request.json()
+    async def _cmd_volume(self, data: dict) -> tuple[dict, int]:
         guild_id = data.get('guild_id')
         level = data.get('level')
         
         if level is None or level < 1 or level > 100:
-            return web.json_response({'error': 'Volume must be between 1 and 100.'}, status=400)
+            return {'error': 'Volume must be between 1 and 100.'}, 400
             
         player = self.bot.player_manager.get(int(guild_id))
         player.set_volume(level / 100.0)
-        return web.json_response({'status': 'volume_set', 'level': level})
+        return {'status': 'volume_set', 'level': level}, 200
 
-    async def _enqueue_or_start_song(self, player, data: dict, song) -> web.Response:
+    async def _enqueue_or_start_song(self, player, data: dict, song) -> tuple[dict, int]:
         if player.voice_client.is_playing() or player.voice_client.is_paused():
             position = player.enqueue(song)
             self._get_text_channel(player, data)
-            return web.json_response({
+            return {
                 'status': 'enqueued',
                 'song': song.title,
                 'artist': song.artist,
                 'duration': song.duration,
                 'position': position,
-            })
+            }, 200
         player.enqueue(song)
         await player.start(self._get_text_channel(player, data))
-        return web.json_response({
+        return {
             'status': 'playing',
             'song': song.title,
             'artist': song.artist,
             'duration': song.duration,
-        })
+        }, 200
 
-    async def _enqueue_playlist_songs(self, player, data: dict, songs: list) -> web.Response:
+    async def _enqueue_playlist_songs(self, player, data: dict, songs: list) -> tuple[dict, int]:
         if not songs:
-            return web.json_response({'error': 'No valid songs found in the playlist.'}, status=404)
+            return {'error': 'No valid songs found in the playlist.'}, 404
 
         for song in songs:
             player.enqueue(song)
@@ -305,18 +317,18 @@ class IPCServer:
         first_song = songs[0]
         if not (player.voice_client.is_playing() or player.voice_client.is_paused()):
             await player.start(self._get_text_channel(player, data))
-            return web.json_response({
+            return {
                 'status': 'playing_playlist',
                 'count': len(songs),
                 'first_song': first_song.title,
-            })
+            }, 200
 
         self._get_text_channel(player, data)
-        return web.json_response({
+        return {
             'status': 'enqueued_playlist',
             'count': len(songs),
             'first_song': first_song.title,
-        })
+        }, 200
 
     @staticmethod
     def _build_yt_playlist_songs(entries: list) -> list:
@@ -369,15 +381,14 @@ class IPCServer:
             ))
         return songs
 
-    async def handle_get(self, request: web.Request):
+    async def _cmd_get(self, data: dict) -> tuple[dict, int]:
         try:
-            data = await request.json()
             guild_id = data.get('guild_id')
             vc_id = data.get('vc_id')
             song_query = data.get('song')
 
             if not guild_id or not song_query or not vc_id:
-                return web.json_response({'error': 'Missing guild_id, vc_id, or song'}, status=400)
+                return {'error': 'Missing guild_id, vc_id, or song'}, 400
 
             player = self.bot.player_manager.get(int(guild_id))
 
@@ -386,7 +397,7 @@ class IPCServer:
                 if isinstance(channel, discord.VoiceChannel):
                     await player.connect(channel)
                 else:
-                    return web.json_response({'error': 'Invalid Voice Channel ID'}, status=400)
+                    return {'error': 'Invalid Voice Channel ID'}, 400
 
             from bot.yt_stream import (
                 fetch_spotify_metadata,
@@ -400,10 +411,7 @@ class IPCServer:
             if is_spotify_input(song_query):
                 meta = await fetch_spotify_metadata(song_query)
                 if not meta:
-                    return web.json_response(
-                        {'error': 'Could not extract track or playlist from that Spotify link.'},
-                        status=404,
-                    )
+                    return {'error': 'Could not extract track or playlist from that Spotify link.'}, 404
                 if meta["kind"] == "track":
                     yt_query = (
                         f"{meta['artist']} - {meta['title']}"
@@ -412,10 +420,7 @@ class IPCServer:
                     )
                     info = await search_song(yt_query)
                     if not info or "url" not in info:
-                        return web.json_response(
-                            {'error': 'Could not find a playable stream for this Spotify track.'},
-                            status=404,
-                        )
+                        return {'error': 'Could not find a playable stream for this Spotify track.'}, 404
                     song = Song(
                         path=info["url"],
                         title=meta["title"],
@@ -434,16 +439,13 @@ class IPCServer:
             if is_youtube_playlist_url(song_query):
                 entries = await search_playlist(song_query)
                 if not entries:
-                    return web.json_response(
-                        {'error': 'Could not fetch playlist or playlist is empty.'},
-                        status=404,
-                    )
+                    return {'error': 'Could not fetch playlist or playlist is empty.'}, 404
                 songs = self._build_yt_playlist_songs(entries)
                 return await self._enqueue_playlist_songs(player, data, songs)
 
             info = await search_song(song_query)
             if not info or "url" not in info:
-                return web.json_response({'error': 'Could not find any internet streams.'}, status=404)
+                return {'error': 'Could not find any internet streams.'}, 404
 
             song = Song(
                 path=info["url"],
@@ -460,17 +462,16 @@ class IPCServer:
             import traceback
             err_msg = traceback.format_exc()
             log.error(f"Error in handle_get: {err_msg}")
-            return web.json_response({'error': f"Internal server error: {str(e)}", 'traceback': err_msg}, status=500)
+            return {'error': f"Internal server error: {str(e)}", 'traceback': err_msg}, 500
 
-    async def handle_getplaylist(self, request: web.Request):
+    async def _cmd_getplaylist(self, data: dict) -> tuple[dict, int]:
         try:
-            data = await request.json()
             guild_id = data.get('guild_id')
             vc_id = data.get('vc_id')
             playlist_url = data.get('playlist_url')
 
             if not guild_id or not playlist_url or not vc_id:
-                return web.json_response({'error': 'Missing guild_id, vc_id, or playlist_url'}, status=400)
+                return {'error': 'Missing guild_id, vc_id, or playlist_url'}, 400
 
             player = self.bot.player_manager.get(int(guild_id))
 
@@ -479,23 +480,20 @@ class IPCServer:
                 if isinstance(channel, discord.VoiceChannel):
                     await player.connect(channel)
                 else:
-                    return web.json_response({'error': 'Invalid Voice Channel ID'}, status=400)
+                    return {'error': 'Invalid Voice Channel ID'}, 400
 
             from bot.yt_stream import fetch_spotify_metadata, is_spotify_input, search_playlist
 
             if is_spotify_input(playlist_url):
                 meta = await fetch_spotify_metadata(playlist_url)
                 if not meta or meta.get("kind") not in ("album", "playlist"):
-                    return web.json_response(
-                        {'error': 'Could not fetch Spotify playlist/album or it is empty.'},
-                        status=404,
-                    )
+                    return {'error': 'Could not fetch Spotify playlist/album or it is empty.'}, 404
                 songs = self._build_spotify_playlist_songs(meta)
                 return await self._enqueue_playlist_songs(player, data, songs)
 
             entries = await search_playlist(playlist_url)
             if not entries:
-                return web.json_response({'error': 'Could not fetch playlist or playlist is empty.'}, status=404)
+                return {'error': 'Could not fetch playlist or playlist is empty.'}, 404
 
             songs = self._build_yt_playlist_songs(entries)
             return await self._enqueue_playlist_songs(player, data, songs)
@@ -503,19 +501,7 @@ class IPCServer:
             import traceback
             err_msg = traceback.format_exc()
             log.error(f"Error in handle_getplaylist: {err_msg}")
-            return web.json_response({'error': f"Internal server error: {str(e)}", 'traceback': err_msg}, status=500)
-
+            return {'error': f"Internal server error: {str(e)}", 'traceback': err_msg}, 500
 
     async def handle_status(self, request: web.Request):
-        status_data = {}
-        for guild_id, player in self.bot.player_manager._players.items():
-            if player.voice_client and player.voice_client.is_connected():
-                status_data[str(guild_id)] = {
-                    'vc_id': str(player.voice_client.channel.id),
-                    'playing': player.voice_client.is_playing(),
-                    'paused': player.voice_client.is_paused(),
-                    'current': player.current.title if player.current else None,
-                    'queue_length': player.queue_length,
-                    'autoplay': player.autoplay
-                }
-        return web.json_response({'status': 'ok', 'players': status_data})
+        return web.json_response({'status': 'ok', 'players': self.get_status()})

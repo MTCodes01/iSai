@@ -20,11 +20,14 @@ import asyncio
 import logging
 import sys
 
+from pathlib import Path
+from typing import Optional
+
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bot.config import TOKEN, COMMAND_PREFIX
+from bot.config import TOKEN, COMMAND_PREFIX, BOT_INSTANCE_ID, IS_MASTER, DB_FILE, _PROJECT_ROOT
 from bot.music_library import MusicLibrary
 from bot.player import PlayerManager
 from bot.commands import MusicCog
@@ -55,14 +58,30 @@ class IsSaiBot(commands.Bot):
     async initialisation tasks (library scan, command sync).
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        bot_id: Optional[str] = None,
+        is_master: Optional[bool] = None,
+        library: Optional[MusicLibrary] = None,
+        db_file: Optional[Path] = None,
+    ) -> None:
         super().__init__(
             command_prefix=COMMAND_PREFIX,   # Prefix used for text commands
             intents=intents,
             help_command=None,    # We have a custom /help slash command
+            max_messages=None,    # Disable 1000-message cache to save RAM
+            chunk_guilds_at_startup=False,
         )
-        self.library: MusicLibrary = MusicLibrary()
-        self.player_manager: PlayerManager = PlayerManager(self.library)
+        self.bot_id: str = bot_id or BOT_INSTANCE_ID or "BOT-1"
+        self.is_master: bool = IS_MASTER if is_master is None else is_master
+        self.library: MusicLibrary = library if library is not None else MusicLibrary()
+        if db_file is not None:
+            self.db_file: Path = db_file
+        elif bot_id:
+            self.db_file = _PROJECT_ROOT / f"iSai_bot_{bot_id}.db"
+        else:
+            self.db_file = DB_FILE
+        self.player_manager: PlayerManager = PlayerManager(self.library, db_file=self.db_file)
         self.ipc_server = IPCServer(self)
 
     async def setup_hook(self) -> None:
@@ -74,56 +93,54 @@ class IsSaiBot(commands.Bot):
           2. Register the MusicCog and sync slash commands with Discord.
           3. Start the IPC Server if configured.
         """
-        log.info("Running setup_hook…")
+        log.info("[%s] Running setup_hook…", self.bot_id)
 
-        # Scan library in an executor to avoid blocking the event loop
-        loop = asyncio.get_event_loop()
-        count = await loop.run_in_executor(None, self.library.scan)
-        log.info("Music library ready: %d songs indexed.", count)
+        # Scan library only if not already populated (shared library in single-process mode)
+        if self.library.count == 0:
+            loop = asyncio.get_running_loop()
+            count = await loop.run_in_executor(None, self.library.scan)
+            log.info("[%s] Music library ready: %d songs indexed.", self.bot_id, count)
 
         # Initialize SQLite database
         from bot.db import init_db
-        init_db()
+        init_db(self.db_file)
 
-        # Log audio/voice stack diagnostics so container issues are obvious in logs
-        import shutil
-        from bot.config import FFMPEG_PATH
-        try:
-            import davey
-            davey_ver = getattr(davey, "__version__", "installed")
-        except ImportError:
-            davey_ver = "MISSING"
-        try:
-            import yt_dlp
-            ytdlp_ver = yt_dlp.version.__version__
-        except Exception:
-            ytdlp_ver = "unknown"
-        log.info(
-            "Audio stack: discord.py=%s | davey=%s | yt-dlp=%s | ffmpeg=%s | opus_loaded=%s",
-            discord.__version__,
-            davey_ver,
-            ytdlp_ver,
-            shutil.which(FFMPEG_PATH) or f"NOT FOUND ({FFMPEG_PATH})",
-            discord.opus.is_loaded(),
-        )
+        # Log audio/voice stack diagnostics once (master bot)
+        if self.is_master:
+            import shutil
+            from bot.config import FFMPEG_PATH
+            try:
+                import davey
+                davey_ver = getattr(davey, "__version__", "installed")
+            except ImportError:
+                davey_ver = "MISSING"
+            try:
+                import yt_dlp
+                ytdlp_ver = yt_dlp.version.__version__
+            except Exception:
+                ytdlp_ver = "unknown"
+            log.info(
+                "Audio stack: discord.py=%s | davey=%s | yt-dlp=%s | ffmpeg=%s | opus_loaded=%s",
+                discord.__version__,
+                davey_ver,
+                ytdlp_ver,
+                shutil.which(FFMPEG_PATH) or f"NOT FOUND ({FFMPEG_PATH})",
+                discord.opus.is_loaded(),
+            )
 
         # Register the Cog containing all slash commands
         await self.add_cog(MusicCog(self, self.library, self.player_manager))
-        log.info("MusicCog registered.")
+        log.info("[%s] MusicCog registered.", self.bot_id)
 
-        from bot.config import IS_MASTER
-        if IS_MASTER:
-            # Sync slash commands with Discord
-            # Using None syncs globally (takes up to 1 hour to propagate).
+        if self.is_master:
             synced = await self.tree.sync()
-            log.info("Master bot synced %d slash command(s) with Discord.", len(synced))
+            log.info("[%s] Master bot synced %d slash command(s) with Discord.", self.bot_id, len(synced))
         else:
-            # Clear commands so worker bots don't show up in the menu
             self.tree.clear_commands(guild=None)
             await self.tree.sync()
-            log.info("Worker bot cleared slash commands.")
+            log.info("[%s] Worker bot cleared slash commands.", self.bot_id)
         
-        # Start IPC Server
+        # Start IPC Server only if IPC_PORT is configured (standalone subprocess mode)
         await self.ipc_server.start()
 
     async def close(self) -> None:

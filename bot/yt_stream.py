@@ -23,6 +23,7 @@ YDL_OPTIONS = {
     "default_search": "auto",
     "quiet": True,
     "no_warnings": True,
+    "cachedir": False,
     "source_address": "0.0.0.0",  # bind to ipv4 to prevent issues
 }
 

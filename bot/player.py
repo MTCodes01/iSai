@@ -17,12 +17,13 @@ Architecture notes:
 import asyncio
 import logging
 import random
+from pathlib import Path
 from typing import Optional, List
 
 import discord
 from discord.ext import commands
 
-from bot.config import FFMPEG_PATH, DEFAULT_VOLUME
+from bot.config import FFMPEG_PATH, DEFAULT_VOLUME, DB_FILE
 from bot.music_library import Song, MusicLibrary
 import bot.db as db
 
@@ -33,7 +34,7 @@ log = logging.getLogger("iSai.player")
 # ---------------------------------------------------------------------------
 
 FFMPEG_OPTIONS: dict[str, str] = {
-    "options": "-vn",  # disable video streams (audio only)
+    "options": "-vn -nostdin -threads 1",  # audio only, single decode thread
 }
 
 FFMPEG_BEFORE_OPTIONS: str = (
@@ -48,84 +49,93 @@ FFMPEG_BEFORE_OPTIONS: str = (
 # ---------------------------------------------------------------------------
 
 class GuildPlayer:
-    def __init__(self, guild_id: int, library: Optional[MusicLibrary] = None) -> None:
+    def __init__(self, guild_id: int, library: Optional[MusicLibrary] = None, db_file: Path = DB_FILE) -> None:
         self.guild_id: int = guild_id
         self.library: Optional[MusicLibrary] = library
+        self.db_file: Path = db_file
         self.voice_client: Optional[discord.VoiceClient] = None
 
         self._playing: bool = False
         self._is_manual_stop: bool = False
         self._skip_loop_once: bool = False
         self._loop: Optional[asyncio.AbstractEventLoop] = None
-        
-        # Clear any stale current_song left over from a previous session
-        db.update_player_state(self.guild_id, current_song_json=None)
-        
-    # --- Properties mapping to DB ---
-    
+
+        # Load state once into memory and clear any stale current_song from a prior run
+        self._state: dict = db.get_player_state(self.guild_id, db_file=self.db_file)
+        self._state['current_song'] = None
+        db.update_player_state(self.guild_id, db_file=self.db_file, current_song_json=None)
+
+    # --- Properties backed by in-memory cache + SQLite ---
+
     @property
     def current(self) -> Optional[Song]:
-        return db.get_player_state(self.guild_id).get('current_song')
-        
+        return self._state.get('current_song')
+
     @current.setter
     def current(self, value: Optional[Song]):
-        db.update_player_state(self.guild_id, current_song_json=value)
-        
+        self._state['current_song'] = value
+        db.update_player_state(self.guild_id, db_file=self.db_file, current_song_json=value)
+
     @property
     def queue(self) -> List[Song]:
-        return db.get_queue(self.guild_id)
-        
+        return db.get_queue(self.guild_id, db_file=self.db_file)
+
     @property
     def queue_length(self) -> int:
-        return db.get_queue_length(self.guild_id)
-        
+        return db.get_queue_length(self.guild_id, db_file=self.db_file)
+
     @property
     def history(self) -> List[Song]:
-        return db.get_history(self.guild_id)
-        
+        return db.get_history(self.guild_id, db_file=self.db_file)
+
     @property
     def loop_song(self) -> bool:
-        return db.get_player_state(self.guild_id).get('loop_song', False)
-        
+        return bool(self._state.get('loop_song', False))
+
     @loop_song.setter
     def loop_song(self, value: bool):
-        db.update_player_state(self.guild_id, loop_song=value)
-        
+        self._state['loop_song'] = bool(value)
+        db.update_player_state(self.guild_id, db_file=self.db_file, loop_song=bool(value))
+
     @property
     def loop_queue(self) -> bool:
-        return db.get_player_state(self.guild_id).get('loop_queue', False)
-        
+        return bool(self._state.get('loop_queue', False))
+
     @loop_queue.setter
     def loop_queue(self, value: bool):
-        db.update_player_state(self.guild_id, loop_queue=value)
-        
+        self._state['loop_queue'] = bool(value)
+        db.update_player_state(self.guild_id, db_file=self.db_file, loop_queue=bool(value))
+
     @property
     def autoplay(self) -> bool:
-        return db.get_player_state(self.guild_id).get('autoplay', False)
-        
+        return bool(self._state.get('autoplay', False))
+
     @autoplay.setter
     def autoplay(self, value: bool):
-        db.update_player_state(self.guild_id, autoplay=value)
-        
+        self._state['autoplay'] = bool(value)
+        db.update_player_state(self.guild_id, db_file=self.db_file, autoplay=bool(value))
+
     @property
     def text_channel_id(self) -> Optional[int]:
-        return db.get_player_state(self.guild_id).get('text_channel_id')
-        
+        return self._state.get('text_channel_id')
+
     @text_channel_id.setter
     def text_channel_id(self, value: Optional[int]):
-        db.update_player_state(self.guild_id, text_channel_id=value)
-        
+        self._state['text_channel_id'] = value
+        db.update_player_state(self.guild_id, db_file=self.db_file, text_channel_id=value)
+
     @property
     def last_message_id(self) -> Optional[int]:
-        return db.get_player_state(self.guild_id).get('last_message_id')
-        
+        return self._state.get('last_message_id')
+
     @last_message_id.setter
     def last_message_id(self, value: Optional[int]):
-        db.update_player_state(self.guild_id, last_message_id=value)
-        
+        self._state['last_message_id'] = value
+        db.update_player_state(self.guild_id, db_file=self.db_file, last_message_id=value)
+
     @property
     def volume(self) -> float:
-        vol = db.get_player_state(self.guild_id).get('volume')
+        vol = self._state.get('volume')
         return DEFAULT_VOLUME if vol is None else float(vol)
 
     # ------------------------------------------------------------------
@@ -142,12 +152,12 @@ class GuildPlayer:
         return self.voice_client
 
     async def disconnect(self) -> None:
-        db.clear_queue(self.guild_id)
+        db.clear_queue(self.guild_id, db_file=self.db_file)
         self.current = None
         self.loop_song = False
         self.loop_queue = False
         self.autoplay = False
-        db.clear_history(self.guild_id)
+        db.clear_history(self.guild_id, db_file=self.db_file)
         self._playing = False
 
         if self.voice_client:
@@ -162,17 +172,18 @@ class GuildPlayer:
     # ------------------------------------------------------------------
 
     def enqueue(self, song: Song) -> int:
-        return db.enqueue(self.guild_id, song)
+        return db.enqueue(self.guild_id, song, db_file=self.db_file)
 
     def clear_queue(self) -> None:
-        db.clear_queue(self.guild_id)
+        db.clear_queue(self.guild_id, db_file=self.db_file)
 
     def shuffle_queue(self) -> None:
-        db.shuffle_queue(self.guild_id)
+        db.shuffle_queue(self.guild_id, db_file=self.db_file)
 
     def set_volume(self, volume: float) -> None:
         vol = max(0.0, min(1.0, volume))
-        db.update_player_state(self.guild_id, volume=vol)
+        self._state['volume'] = vol
+        db.update_player_state(self.guild_id, db_file=self.db_file, volume=vol)
         if self.voice_client and self.voice_client.source:
             if getattr(self.voice_client.source, "volume", None) is not None:
                 self.voice_client.source.volume = vol
@@ -206,16 +217,16 @@ class GuildPlayer:
         return skipped
 
     async def prev(self, text_channel: discord.TextChannel = None) -> Optional[Song]:
-        prev_song = db.pop_history(self.guild_id)
+        prev_song = db.pop_history(self.guild_id, db_file=self.db_file)
         if not prev_song:
             return None
             
         curr = self.current
         if curr:
-            db.push_front(self.guild_id, curr)
+            db.push_front(self.guild_id, curr, db_file=self.db_file)
             self.current = None
             
-        db.push_front(self.guild_id, prev_song)
+        db.push_front(self.guild_id, prev_song, db_file=self.db_file)
         
         if self.voice_client and (self.voice_client.is_playing() or self.voice_client.is_paused()):
             self._is_manual_stop = False
@@ -228,7 +239,7 @@ class GuildPlayer:
         return prev_song
 
     async def stop(self) -> None:
-        db.clear_queue(self.guild_id)
+        db.clear_queue(self.guild_id, db_file=self.db_file)
         self.current = None
         self.loop_song = False
         self._playing = False
@@ -291,10 +302,10 @@ class GuildPlayer:
         else:
             if curr:
                 if self.loop_queue:
-                    db.enqueue(self.guild_id, curr)
-                db.push_history(self.guild_id, curr)
+                    db.enqueue(self.guild_id, curr, db_file=self.db_file)
+                db.push_history(self.guild_id, curr, db_file=self.db_file)
                 
-            next_song = db.pop_next(self.guild_id)
+            next_song = db.pop_next(self.guild_id, db_file=self.db_file)
             
             if not next_song and self.autoplay and self.library:
                 next_song = self._get_autoplay_song()
@@ -444,15 +455,14 @@ class GuildPlayer:
 # ---------------------------------------------------------------------------
 
 class PlayerManager:
-    def __init__(self, library: Optional[MusicLibrary] = None) -> None:
+    def __init__(self, library: Optional[MusicLibrary] = None, db_file: Path = DB_FILE) -> None:
         self.library = library
+        self.db_file: Path = db_file
         self._players: dict[int, GuildPlayer] = {}
-        # We can restore state for any players that have active voice clients
-        # but since voice clients reset on restart, we only initialize players on demand.
 
     def get(self, guild_id: int) -> GuildPlayer:
         if guild_id not in self._players:
-            self._players[guild_id] = GuildPlayer(guild_id, self.library)
+            self._players[guild_id] = GuildPlayer(guild_id, self.library, db_file=self.db_file)
             log.debug("Created new GuildPlayer for guild %d", guild_id)
         return self._players[guild_id]
 

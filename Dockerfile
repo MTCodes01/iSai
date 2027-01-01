@@ -8,6 +8,9 @@ RUN apt-get update && \
 # Set the working directory
 WORKDIR /app
 
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
 # Copy requirements first to leverage Docker cache
 COPY requirements.txt .
 

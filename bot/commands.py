@@ -40,9 +40,21 @@ def _get_voice_channel(ctx: commands.Context) -> Optional[discord.VoiceChannel]:
     return None
 
 
-async def _send_to_manager(command: str, payload: dict) -> dict:
-    url = f"http://127.0.0.1:{MANAGER_PORT}/api/command"
+_in_process_router = None
+
+
+def set_in_process_router(router) -> None:
+    """Register an in-process manager router to avoid HTTP IPC overhead."""
+    global _in_process_router
+    _in_process_router = router
+
+
+async def _send_to_manager(command: str, payload: dict) -> tuple[dict, int]:
     payload['command'] = command
+    if _in_process_router is not None:
+        return await _in_process_router.dispatch(command, payload)
+
+    url = f"http://127.0.0.1:{MANAGER_PORT}/api/command"
     try:
         async with aiohttp.ClientSession() as session:
             async with session.post(url, json=payload, timeout=30) as resp:
