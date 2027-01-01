@@ -18,17 +18,12 @@ import yt_dlp
 log = logging.getLogger("iSai.yt_stream")
 
 YDL_OPTIONS = {
-    "format": "bestaudio/best",
+    "format": "bestaudio[protocol^=m3u8]/bestaudio/best",
     "noplaylist": True,
     "default_search": "auto",
     "quiet": True,
     "no_warnings": True,
     "source_address": "0.0.0.0",  # bind to ipv4 to prevent issues
-    "extractor_args": {
-        "youtube": {
-            "player_client": ["web_embedded", "default"]
-        }
-    },
 }
 
 _YOUTUBE_HOSTS = {

@@ -57,10 +57,8 @@ class GuildPlayer:
         self._is_manual_stop: bool = False
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         
-        # Load transient state (if any)
-        # We read from DB to initialize
-        state = db.get_player_state(self.guild_id)
-        # current is now stored in DB
+        # Clear any stale current_song left over from a previous session
+        db.update_player_state(self.guild_id, current_song_json=None)
         
     # --- Properties mapping to DB ---
     
@@ -186,15 +184,17 @@ class GuildPlayer:
         await self._stream(song, text_channel)
 
     async def start(self, text_channel: discord.TextChannel = None) -> None:
-        if not self._playing:
-            await self._play_next(text_channel)
+        if self.voice_client and (self.voice_client.is_playing() or self.voice_client.is_paused()):
+            return
+        self._playing = False
+        await self._play_next(text_channel)
 
     async def skip(self, text_channel: discord.TextChannel = None) -> Optional[Song]:
         skipped = self.current
         was_looping = self.loop_song
         self.loop_song = False
 
-        if self.voice_client and self.voice_client.is_playing():
+        if self.voice_client and (self.voice_client.is_playing() or self.voice_client.is_paused()):
             self._is_manual_stop = True
             self.voice_client.stop()
         else:
@@ -218,7 +218,7 @@ class GuildPlayer:
             
         db.push_front(self.guild_id, prev_song)
         
-        if self.voice_client and self.voice_client.is_playing():
+        if self.voice_client and (self.voice_client.is_playing() or self.voice_client.is_paused()):
             self._is_manual_stop = True
             self.voice_client.stop()
         else:
@@ -272,6 +272,9 @@ class GuildPlayer:
             self._playing = False
             return
 
+        if self._loop is None:
+            self._loop = asyncio.get_running_loop()
+
         if text_channel:
             self.text_channel_id = text_channel.id
         elif self.text_channel_id:
@@ -297,8 +300,7 @@ class GuildPlayer:
             self._playing = False
             self.current = None
             log.info("[Guild %d] Queue finished.", self.guild_id)
-            if self._loop:
-                asyncio.run_coroutine_threadsafe(self._remove_buttons_from_last_message(text_channel), self._loop)
+            asyncio.create_task(self._remove_buttons_from_last_message(text_channel))
             return
 
         self.current = next_song
@@ -336,7 +338,7 @@ class GuildPlayer:
                         msg = await text_channel.send(embed=embed, view=view)
                         self.last_message_id = msg.id
 
-                asyncio.run_coroutine_threadsafe(send_or_edit(), self._loop)
+                asyncio.create_task(send_or_edit())
             except Exception as e:
                 log.error("Failed to send Now Playing message: %s", e)
 
@@ -398,7 +400,7 @@ class GuildPlayer:
             source = discord.PCMVolumeTransformer(source, volume=self.volume)
         except Exception as exc:
             log.error("Failed to create audio source for '%s': %s", song.title, exc)
-            asyncio.get_event_loop().create_task(self._play_next(text_channel))
+            asyncio.get_running_loop().create_task(self._play_next(text_channel))
             return
 
         def after_callback(error: Optional[Exception]) -> None:

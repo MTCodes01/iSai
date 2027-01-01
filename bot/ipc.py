@@ -303,7 +303,7 @@ class IPCServer:
             player.enqueue(song)
 
         first_song = songs[0]
-        if player.current is None and not (player.voice_client.is_playing() or player.voice_client.is_paused()):
+        if not (player.voice_client.is_playing() or player.voice_client.is_paused()):
             await player.start(self._get_text_channel(player, data))
             return web.json_response({
                 'status': 'playing_playlist',
