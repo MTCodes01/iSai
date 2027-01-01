@@ -426,9 +426,16 @@ class GuildPlayer:
                 asyncio.run_coroutine_threadsafe(coro, self._loop)
 
         self.voice_client.play(source, after=after_callback)
+        conn = getattr(self.voice_client, "_connection", None)
+        dave_ver = getattr(conn, "dave_protocol_version", None)
+        dave_sess = getattr(conn, "dave_session", None)
+        dave_ready = getattr(dave_sess, "ready", None) if dave_sess else False
+        can_encrypt = getattr(conn, "can_encrypt", None)
+        vc_mode = getattr(self.voice_client, "mode", None)
         log.info(
-            "[Guild %d] Now playing: %s — %s (stream=%s, volume=%.0f%%)",
+            "[Guild %d] Now playing: %s — %s (stream=%s, volume=%.0f%%, mode=%s, dave_ver=%s, dave_ready=%s, can_encrypt=%s, opus=%s)",
             self.guild_id, song.artist, song.title, song.is_stream, vol * 100,
+            vc_mode, dave_ver, dave_ready, can_encrypt, discord.opus.is_loaded(),
         )
 
 
