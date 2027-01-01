@@ -275,32 +275,176 @@ class IPCServer:
         player.set_volume(level / 100.0)
         return web.json_response({'status': 'volume_set', 'level': level})
 
+    async def _enqueue_or_start_song(self, player, data: dict, song) -> web.Response:
+        if player.voice_client.is_playing() or player.voice_client.is_paused():
+            position = player.enqueue(song)
+            self._get_text_channel(player, data)
+            return web.json_response({
+                'status': 'enqueued',
+                'song': song.title,
+                'artist': song.artist,
+                'duration': song.duration,
+                'position': position,
+            })
+        player.enqueue(song)
+        await player.start(self._get_text_channel(player, data))
+        return web.json_response({
+            'status': 'playing',
+            'song': song.title,
+            'artist': song.artist,
+            'duration': song.duration,
+        })
+
+    async def _enqueue_playlist_songs(self, player, data: dict, songs: list) -> web.Response:
+        if not songs:
+            return web.json_response({'error': 'No valid songs found in the playlist.'}, status=404)
+
+        for song in songs:
+            player.enqueue(song)
+
+        first_song = songs[0]
+        if player.current is None and not (player.voice_client.is_playing() or player.voice_client.is_paused()):
+            await player.start(self._get_text_channel(player, data))
+            return web.json_response({
+                'status': 'playing_playlist',
+                'count': len(songs),
+                'first_song': first_song.title,
+            })
+
+        self._get_text_channel(player, data)
+        return web.json_response({
+            'status': 'enqueued_playlist',
+            'count': len(songs),
+            'first_song': first_song.title,
+        })
+
+    @staticmethod
+    def _build_yt_playlist_songs(entries: list) -> list:
+        from bot.music_library import Song
+
+        songs = []
+        for info in entries:
+            video_url = info.get("url")
+            if not video_url and info.get("id"):
+                video_url = f"https://www.youtube.com/watch?v={info['id']}"
+            elif video_url and not video_url.startswith("http"):
+                video_url = f"https://www.youtube.com/watch?v={info.get('id', video_url)}"
+
+            if not video_url:
+                continue
+
+            songs.append(Song(
+                path=video_url,
+                title=info.get("title", "Unknown Title"),
+                artist=info.get("uploader", "Unknown Artist"),
+                album="Internet Playlist",
+                duration=info.get("duration"),
+                search_key="",
+                is_stream=True,
+                stream_headers=None,
+                is_unresolved=True,
+            ))
+        return songs
+
+    @staticmethod
+    def _build_spotify_playlist_songs(meta: dict) -> list:
+        from bot.music_library import Song
+
+        album_name = meta.get("name", "Spotify Playlist")
+        songs = []
+        for track in meta.get("tracks", []):
+            title = track["title"]
+            artist = track["artist"]
+            query = f"{artist} - {title}" if artist != "Unknown Artist" else title
+            songs.append(Song(
+                path=query,
+                title=title,
+                artist=artist,
+                album=album_name,
+                duration=track.get("duration"),
+                search_key="",
+                is_stream=True,
+                stream_headers=None,
+                is_unresolved=True,
+            ))
+        return songs
+
     async def handle_get(self, request: web.Request):
         try:
             data = await request.json()
             guild_id = data.get('guild_id')
             vc_id = data.get('vc_id')
             song_query = data.get('song')
-            
+
             if not guild_id or not song_query or not vc_id:
                 return web.json_response({'error': 'Missing guild_id, vc_id, or song'}, status=400)
-                
+
             player = self.bot.player_manager.get(int(guild_id))
-            
+
             if not player.voice_client or not player.voice_client.is_connected():
                 channel = self.bot.get_channel(int(vc_id))
                 if isinstance(channel, discord.VoiceChannel):
                     await player.connect(channel)
                 else:
                     return web.json_response({'error': 'Invalid Voice Channel ID'}, status=400)
-                
-            from bot.yt_stream import search_song
+
+            from bot.yt_stream import (
+                fetch_spotify_metadata,
+                is_spotify_input,
+                is_youtube_playlist_url,
+                search_playlist,
+                search_song,
+            )
             from bot.music_library import Song
-            
+
+            if is_spotify_input(song_query):
+                meta = await fetch_spotify_metadata(song_query)
+                if not meta:
+                    return web.json_response(
+                        {'error': 'Could not extract track or playlist from that Spotify link.'},
+                        status=404,
+                    )
+                if meta["kind"] == "track":
+                    yt_query = (
+                        f"{meta['artist']} - {meta['title']}"
+                        if meta["artist"] != "Unknown Artist"
+                        else meta["title"]
+                    )
+                    info = await search_song(yt_query)
+                    if not info or "url" not in info:
+                        return web.json_response(
+                            {'error': 'Could not find a playable stream for this Spotify track.'},
+                            status=404,
+                        )
+                    song = Song(
+                        path=info["url"],
+                        title=meta["title"],
+                        artist=meta["artist"],
+                        album="Spotify",
+                        duration=info.get("duration") or meta.get("duration"),
+                        search_key="",
+                        is_stream=True,
+                        stream_headers=info.get("http_headers"),
+                    )
+                    return await self._enqueue_or_start_song(player, data, song)
+
+                songs = self._build_spotify_playlist_songs(meta)
+                return await self._enqueue_playlist_songs(player, data, songs)
+
+            if is_youtube_playlist_url(song_query):
+                entries = await search_playlist(song_query)
+                if not entries:
+                    return web.json_response(
+                        {'error': 'Could not fetch playlist or playlist is empty.'},
+                        status=404,
+                    )
+                songs = self._build_yt_playlist_songs(entries)
+                return await self._enqueue_playlist_songs(player, data, songs)
+
             info = await search_song(song_query)
             if not info or "url" not in info:
                 return web.json_response({'error': 'Could not find any internet streams.'}, status=404)
-                
+
             song = Song(
                 path=info["url"],
                 title=info.get("title", song_query),
@@ -309,28 +453,9 @@ class IPCServer:
                 duration=info.get("duration"),
                 search_key="",
                 is_stream=True,
-                stream_headers=info.get("http_headers")
+                stream_headers=info.get("http_headers"),
             )
-            
-            if player.voice_client.is_playing() or player.voice_client.is_paused():
-                position = player.enqueue(song)
-                self._get_text_channel(player, data)
-                return web.json_response({
-                    'status': 'enqueued', 
-                    'song': song.title, 
-                    'artist': song.artist, 
-                    'duration': song.duration,
-                    'position': position
-                })
-            else:
-                player.enqueue(song)
-                await player.start(self._get_text_channel(player, data))
-                return web.json_response({
-                    'status': 'playing', 
-                    'song': song.title,
-                    'artist': song.artist, 
-                    'duration': song.duration
-                })
+            return await self._enqueue_or_start_song(player, data, song)
         except Exception as e:
             import traceback
             err_msg = traceback.format_exc()
@@ -343,71 +468,37 @@ class IPCServer:
             guild_id = data.get('guild_id')
             vc_id = data.get('vc_id')
             playlist_url = data.get('playlist_url')
-            
+
             if not guild_id or not playlist_url or not vc_id:
                 return web.json_response({'error': 'Missing guild_id, vc_id, or playlist_url'}, status=400)
-                
+
             player = self.bot.player_manager.get(int(guild_id))
-            
+
             if not player.voice_client or not player.voice_client.is_connected():
                 channel = self.bot.get_channel(int(vc_id))
                 if isinstance(channel, discord.VoiceChannel):
                     await player.connect(channel)
                 else:
                     return web.json_response({'error': 'Invalid Voice Channel ID'}, status=400)
-                
-            from bot.yt_stream import search_playlist
-            from bot.music_library import Song
-            
+
+            from bot.yt_stream import fetch_spotify_metadata, is_spotify_input, search_playlist
+
+            if is_spotify_input(playlist_url):
+                meta = await fetch_spotify_metadata(playlist_url)
+                if not meta or meta.get("kind") not in ("album", "playlist"):
+                    return web.json_response(
+                        {'error': 'Could not fetch Spotify playlist/album or it is empty.'},
+                        status=404,
+                    )
+                songs = self._build_spotify_playlist_songs(meta)
+                return await self._enqueue_playlist_songs(player, data, songs)
+
             entries = await search_playlist(playlist_url)
             if not entries:
                 return web.json_response({'error': 'Could not fetch playlist or playlist is empty.'}, status=404)
-                
-            added_count = 0
-            first_song = None
-            for info in entries:
-                video_url = info.get("url")
-                if not video_url and info.get("id"):
-                    video_url = f"https://www.youtube.com/watch?v={info['id']}"
-                elif video_url and not video_url.startswith("http"):
-                    video_url = f"https://www.youtube.com/watch?v={info.get('id', video_url)}"
-                    
-                if not video_url:
-                    continue
-                    
-                song = Song(
-                    path=video_url,
-                    title=info.get("title", "Unknown Title"),
-                    artist=info.get("uploader", "Unknown Artist"),
-                    album="Internet Playlist",
-                    duration=info.get("duration"),
-                    search_key="",
-                    is_stream=True,
-                    stream_headers=None,
-                    is_unresolved=True
-                )
-                added_count += 1
-                if not first_song:
-                    first_song = song
-                player.enqueue(song)
-                
-            if added_count == 0:
-                return web.json_response({'error': 'No valid songs found in the playlist.'}, status=404)
-                
-            if player.current is None and not (player.voice_client.is_playing() or player.voice_client.is_paused()):
-                await player.start(self._get_text_channel(player, data))
-                return web.json_response({
-                    'status': 'playing_playlist', 
-                    'count': added_count,
-                    'first_song': first_song.title
-                })
-            else:
-                self._get_text_channel(player, data)
-                return web.json_response({
-                    'status': 'enqueued_playlist', 
-                    'count': added_count,
-                    'first_song': first_song.title
-                })
+
+            songs = self._build_yt_playlist_songs(entries)
+            return await self._enqueue_playlist_songs(player, data, songs)
         except Exception as e:
             import traceback
             err_msg = traceback.format_exc()
