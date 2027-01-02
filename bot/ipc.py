@@ -114,6 +114,7 @@ class IPCServer:
         player = self.bot.player_manager.get(int(guild_id))
         if player.voice_client and player.voice_client.is_connected():
             await player.disconnect()
+            self.bot.player_manager.remove(int(guild_id))
             return {'status': 'disconnected'}, 200
         return {'status': 'not connected'}, 200
 

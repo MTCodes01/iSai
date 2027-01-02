@@ -15,8 +15,10 @@ Architecture notes:
 """
 
 import asyncio
+import ctypes
 import logging
 import random
+import sys
 from pathlib import Path
 from typing import Optional, List
 
@@ -34,8 +36,19 @@ log = logging.getLogger("iSai.player")
 # ---------------------------------------------------------------------------
 
 FFMPEG_OPTIONS: dict[str, str] = {
-    "options": "-vn -nostdin -threads 1",  # audio only, single decode thread
+    "options": "-vn -sn -dn -nostdin -threads 1",  # audio only, single decode thread
 }
+
+
+def _release_memory() -> None:
+    """Trigger GC and return freed heap pages to the OS on Linux (glibc)."""
+    import gc
+    gc.collect()
+    if sys.platform.startswith("linux"):
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
 
 FFMPEG_BEFORE_OPTIONS: str = (
     "-reconnect 1 "
@@ -166,6 +179,8 @@ class GuildPlayer:
             self.voice_client.stop()
             await self.voice_client.disconnect()
             self.voice_client = None
+        self._state.clear()
+        _release_memory()
 
     # ------------------------------------------------------------------
     # Queue management
@@ -250,6 +265,7 @@ class GuildPlayer:
             self.voice_client.stop()
             
         await self._remove_buttons_from_last_message()
+        _release_memory()
 
     def pause(self) -> bool:
         if self.voice_client and self.voice_client.is_playing():

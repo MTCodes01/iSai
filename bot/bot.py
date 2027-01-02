@@ -196,6 +196,7 @@ class IsSaiBot(commands.Bot):
                 "[Guild %d] All humans left the voice channel. Disconnecting.", guild.id
             )
             await player.disconnect()
+            self.player_manager.remove(guild.id)
 
     async def on_app_command_error(
         self,
